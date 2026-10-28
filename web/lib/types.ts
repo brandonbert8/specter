@@ -18,6 +18,16 @@ export type TelemetrySnapshot = {
   top_ram_processes: ProcessInfo[];
 };
 
+export type Device = {
+  device_id: string;
+  hostname: string;
+  os: string;
+  local_ip: string | null;
+  first_seen: string;
+  last_seen: string;
+  snapshot: TelemetrySnapshot | null;
+};
+
 export type AlertLevel = "HEALTHY" | "WARNING" | "CRITICAL";
 
 export type DiagnosticReport = {
