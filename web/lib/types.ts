@@ -18,6 +18,8 @@ export type TelemetrySnapshot = {
   top_ram_processes: ProcessInfo[];
 };
 
+export type UserRecord = { user_id: string; email: string };
+
 export type Device = {
   device_id: string;
   hostname: string;

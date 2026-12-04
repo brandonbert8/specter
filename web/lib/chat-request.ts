@@ -1,7 +1,7 @@
-import { ensureSchema, pool } from "./db";
+import { ensureSchema, query } from "./db";
 import type { ChatMessage, DiagnosticSession } from "./types";
 
-export async function getChatContext(body: unknown): Promise<{ session: DiagnosticSession; messages: ChatMessage[] } | Response> {
+export async function getChatContext(body: unknown, userId: string): Promise<{ session: DiagnosticSession; messages: ChatMessage[] } | Response> {
   if (!body || typeof body !== "object") return Response.json({ error: "Solicitud inválida." }, { status: 422 });
   const { diagnostic_id, messages } = body as { diagnostic_id?: unknown; messages?: unknown };
   if (typeof diagnostic_id !== "string" || !Array.isArray(messages) || messages.length < 1 || messages.length > 21 ||
@@ -11,7 +11,8 @@ export async function getChatContext(body: unknown): Promise<{ session: Diagnost
     return Response.json({ error: "El historial de conversación no es válido." }, { status: 422 });
   }
   await ensureSchema();
-  const { rows } = await pool.query("SELECT session FROM diagnostic_sessions WHERE diagnostic_id = $1::uuid", [diagnostic_id]);
-  if (!rows[0]) return Response.json({ error: "El diagnóstico ya no está disponible. Ejecuta otro." }, { status: 410 });
-  return { session: rows[0].session, messages: messages as ChatMessage[] };
+  const result = await query<{ session: DiagnosticSession }>("SELECT session FROM diagnostic_sessions WHERE diagnostic_id = $1 AND user_id = $2", [diagnostic_id, userId]);
+  const row = result.rows[0];
+  if (!row) return Response.json({ error: "El diagnóstico ya no está disponible. Ejecuta otro." }, { status: 410 });
+  return { session: row.session, messages: messages as ChatMessage[] };
 }

@@ -1,12 +1,15 @@
 import { streamDiagnostic } from "@/lib/ai";
 import { getChatContext } from "@/lib/chat-request";
+import { getSessionUser } from "@/lib/auth";
 
 export const maxDuration = 90;
 
 function event(type: string, data: unknown) { return `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`; }
 
 export async function POST(request: Request) {
-  const context = await getChatContext(await request.json().catch(() => null));
+  const user = await getSessionUser(request).catch(() => null);
+  if (!user) return Response.json({ error: "Inicia sesión." }, { status: 401 });
+  const context = await getChatContext(await request.json().catch(() => null), user.user_id);
   if (context instanceof Response) return context;
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
