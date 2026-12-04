@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -34,6 +35,7 @@ var serverBaseURL = "http://localhost:3000"
 
 type config struct {
 	DeviceID string `json:"device_id"`
+	APIKey   string `json:"api_key"`
 }
 
 type processInfo struct {
@@ -64,34 +66,94 @@ type report struct {
 	Snapshot snapshot `json:"snapshot"`
 }
 
-func main() {
-	runLoop()
-}
+var errInvalidAPIKey = errors.New("invalid API key")
 
-func runLoop() {
+func main() {
+	key := flag.String("key", "", "Clave API de tu cuenta Specter")
+	flag.Parse()
+	fmt.Println("Specter CLI")
+	fmt.Println("Iniciando sesión...")
 	settings, err := loadConfig()
 	if err != nil {
 		settings = config{DeviceID: newID()}
-		if saveErr := saveConfig(settings); saveErr != nil {
-			return
-		}
 	}
-	logFile, err := os.OpenFile(logPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-	if err != nil {
-		return
+	if strings.TrimSpace(*key) != "" {
+		settings.APIKey = strings.TrimSpace(*key)
 	}
-	defer logFile.Close()
-	log.SetOutput(logFile)
+	if settings.APIKey == "" {
+		fmt.Println("No se pudo iniciar sesión: falta la API key.")
+		fmt.Println("Ejecuta: specter.exe --key <tu_api_key>")
+		os.Exit(1)
+	}
+
 	client := &http.Client{Timeout: 20 * time.Second}
+	fmt.Println("Validando API key...")
+	if err := validateSession(client, settings.APIKey); err != nil {
+		if errors.Is(err, errInvalidAPIKey) {
+			fmt.Println("No se pudo iniciar sesión: la API key es incorrecta o fue revocada.")
+		} else {
+			fmt.Printf("No se pudo iniciar sesión: no se pudo conectar con Specter (%v).\n", err)
+		}
+		os.Exit(1)
+	}
+	if err := saveConfig(settings); err != nil {
+		fmt.Printf("Sesión validada, pero no se pudo guardar la configuración: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Println("Sesión conectada.")
+	fmt.Println("Enviando telemetría cada minuto. Puedes cerrar esta ventana para detener Specter.")
+	runLoop(settings, client)
+}
+
+func runLoop(settings config, client *http.Client) {
+	logFile, err := os.OpenFile(logPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err == nil {
+		defer logFile.Close()
+		log.SetOutput(io.MultiWriter(os.Stderr, logFile))
+	} else {
+		log.SetOutput(os.Stderr)
+	}
 	for {
 		payload, collectErr := collect(settings.DeviceID)
 		if collectErr != nil {
-			log.Printf("captura de telemetría: %v", collectErr)
-		} else if sendErr := send(client, payload); sendErr != nil {
-			log.Printf("envío de telemetría: %v", sendErr)
+			log.Printf("No se pudo recopilar telemetría: %v", collectErr)
+		} else if sendErr := send(client, payload, settings.APIKey); sendErr != nil {
+			if errors.Is(sendErr, errInvalidAPIKey) {
+				log.Print("La sesión dejó de ser válida. Revisa o vuelve a generar la API key.")
+				return
+			}
+			log.Printf("No se pudo enviar la telemetría; se reintentará en un minuto: %v", sendErr)
+		} else {
+			log.Print("Telemetría enviada correctamente.")
 		}
 		time.Sleep(interval)
 	}
+}
+
+func validateSession(client *http.Client, apiKey string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(serverBaseURL, "/")+"/api/auth/cli", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode == http.StatusUnauthorized {
+		return errInvalidAPIKey
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode == http.StatusUnauthorized {
+			return errInvalidAPIKey
+		}
+		return fmt.Errorf("el servidor respondi? %s", resp.Status)
+	}
+	return nil
 }
 
 func configPath() (string, error) {
@@ -236,7 +298,7 @@ func localIP() string {
 	return ""
 }
 func round(value float64) float64 { return float64(int(value*100+0.5)) / 100 }
-func send(client *http.Client, payload report) error {
+func send(client *http.Client, payload report, apiKey string) error {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -248,6 +310,7 @@ func send(client *http.Client, payload report) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+apiKey)
 	resp, err := client.Do(req)
 	if err != nil {
 		return err

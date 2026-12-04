@@ -1,3 +1,3 @@
 # Specter Web
 
-La app Next.js contiene el panel, la API de telemetría y la conexión con PostgreSQL y OpenRouter. Para configurar el CLI de Windows, sigue las instrucciones de [README.md](../README.md) desde la raíz del repositorio.
+La app requiere Node.js 22.13 o posterior, una base PostgreSQL configurada en `DATABASE_URL` y una clave de OpenRouter. Las tablas se crean al iniciar; el esquema se mantiene en `../db/schema.sql`. Copia `.env.example` a `.env.local` para preparar el entorno. Para configurar cuentas y el CLI de Windows, consulta [README.md](../README.md) desde la raíz.

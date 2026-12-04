@@ -16,3 +16,4 @@ cli/bin/
 # Web
 web/node_modules/
 web/.next/
+web/data/
