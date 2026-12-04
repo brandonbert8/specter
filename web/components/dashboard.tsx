@@ -12,7 +12,7 @@ import { SpecterMark, Spinner } from "./specter-mark";
 
 const REFRESH_INTERVAL_MS = 10_000;
 
-export function Dashboard() {
+export function Dashboard({ onAccountClick, userEmail }: { onAccountClick?: () => void; userEmail?: string }) {
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);
   const [devices, setDevices] = useState<Device[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState("");
@@ -23,7 +23,12 @@ export function Dashboard() {
   const [reportError, setReportError] = useState<string | null>(null);
   const [isDiagnosing, setIsDiagnosing] = useState(false);
   const [isChatBusy, setIsChatBusy] = useState(false);
-  const [view, setView] = useState<"system" | "assistant">("assistant");
+  const [apiKeyStatus, setApiKeyStatus] = useState<{ created_at: string; key: string | null } | null>(null);
+  const [createdApiKey, setCreatedApiKey] = useState("");
+  const [apiKeyError, setApiKeyError] = useState("");
+  const [apiKeyBusy, setApiKeyBusy] = useState(false);
+  const [confirmRevoke, setConfirmRevoke] = useState(false);
+  const [view, setView] = useState<"system" | "devices" | "assistant" | "keys">("system");
   const collecting = useRef(false);
   const diagnosing = useRef(false);
 
@@ -78,31 +83,93 @@ export function Dashboard() {
     }
   }, [loadTelemetry, isChatBusy, selectedDeviceId]);
 
+  const loadApiKeyStatus = useCallback(async () => {
+    setApiKeyBusy(true);
+    setApiKeyError("");
+    try {
+      const response = await fetch("/api/auth/key", { cache: "no-store" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error ?? "No se pudo consultar el estado de la clave.");
+      setApiKeyStatus(data.apiKey ?? null);
+      setCreatedApiKey(data.apiKey?.key ?? "");
+    } catch (error) {
+      setApiKeyError(error instanceof Error ? error.message : "No se pudo consultar la clave.");
+    } finally { setApiKeyBusy(false); }
+  }, []);
+
+  useEffect(() => {
+    if (view === "keys") void loadApiKeyStatus();
+  }, [view, loadApiKeyStatus]);
+
+  async function createApiKey() {
+    setApiKeyBusy(true); setApiKeyError("");
+    try {
+      const response = await fetch("/api/auth/key", { method: "POST" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error ?? "No se pudo crear la clave.");
+      setCreatedApiKey(data.key);
+      setApiKeyStatus({ created_at: data.createdAt, key: data.key });
+    } catch (error) {
+      setApiKeyError(error instanceof Error ? error.message : "No se pudo crear la clave.");
+      void loadApiKeyStatus();
+    } finally { setApiKeyBusy(false); }
+  }
+
+  async function deleteApiKey() {
+    setApiKeyBusy(true); setApiKeyError("");
+    try {
+      const response = await fetch("/api/auth/key", { method: "DELETE" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error ?? "No se pudo revocar la clave.");
+      setApiKeyStatus(null); setCreatedApiKey(""); setConfirmRevoke(false);
+    } catch (error) {
+      setApiKeyError(error instanceof Error ? error.message : "No se pudo revocar la clave.");
+    } finally { setApiKeyBusy(false); }
+  }
+
   const selectedDevice = devices.find((device) => device.device_id === selectedDeviceId);
   const deviceOnline = !!selectedDevice && Date.now() - new Date(selectedDevice.last_seen).getTime() < 120_000;
   const connected = !!telemetry && !telemetryError && deviceOnline;
   const canDiagnose = !!telemetry && connected && !isDiagnosing && !isChatBusy;
+  const onlineDevices = devices.filter((device) => Date.now() - new Date(device.last_seen).getTime() < 120_000).length;
 
   return (
     <div className="flex h-dvh min-h-0 flex-col overflow-hidden bg-[#f5f7f6] text-zinc-900 dark:bg-[#090c0a] dark:text-zinc-100">
-      <header className="shrink-0 border-b border-black/[.06] bg-white/90 dark:border-white/[.08] dark:bg-[#101311]">
-        <div className="mx-auto flex h-16 max-w-[1680px] items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center gap-3"><SpecterMark className="size-8" /><div><p className="text-base font-semibold tracking-tight">Specter<span className="ml-2 hidden text-xs font-normal text-zinc-400 sm:inline">/ Workspace</span></p><p className="hidden text-[10px] text-zinc-500 sm:block">Diagnóstico inteligente. Siempre observador.</p></div></div>
-          <div className="flex items-center gap-3 sm:gap-5">
-            <span role="status" className="flex items-center gap-1.5 text-[11px] text-zinc-500"><span className={`size-1.5 rounded-full ${connected ? "bg-emerald-500" : telemetryError || selectedDevice ? "bg-red-500" : "bg-amber-500 motion-safe:animate-pulse"}`} /><span className="hidden sm:inline">{connected ? "Equipo conectado" : telemetryError || selectedDevice ? "Sin señal" : "Conectando"}</span></span>
-            <button type="button" onClick={() => void handleDiagnose()} disabled={!canDiagnose} className="primary-button" title={isChatBusy ? "Espera o detén la respuesta antes de iniciar otro diagnóstico" : undefined}>
-              {isDiagnosing ? <Spinner /> : <span aria-hidden className="text-base leading-none">+</span>}{isDiagnosing ? "Analizando…" : report ? "Nuevo diagnóstico" : "Diagnosticar equipo"}
-            </button>
+      <header className="z-20 shrink-0 border-b border-black/[.07] bg-white dark:border-white/[.08] dark:bg-[#101311]">
+        <div className="flex min-h-16 items-center gap-3 px-3 sm:px-5 lg:px-7">
+          <div className="flex shrink-0 items-center gap-2.5"><SpecterMark className="size-8" /><span className="hidden text-sm font-semibold tracking-tight sm:block">Specter</span></div>
+          <nav aria-label="Navegacion del workspace" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto px-1">
+            {([['system', 'Resumen', 'OV'], ['devices', 'Equipos', 'PC'], ['assistant', 'Asistente', 'IA'], ['keys', 'API keys', 'KEY']] as const).map(([tab, label, icon]) => <button key={tab} type="button" onClick={() => setView(tab)} aria-current={view === tab ? "page" : undefined} className={`flex shrink-0 items-center gap-2 rounded-lg px-2.5 py-2 text-[11px] font-medium transition-colors sm:px-3 sm:text-xs ${view === tab ? "bg-emerald-500/[.09] text-emerald-800 dark:text-emerald-300" : "text-zinc-500 hover:bg-black/[.04] dark:hover:bg-white/[.05]"}`}><span className="hidden text-[9px] font-semibold tracking-wide opacity-60 sm:inline">{icon}</span>{label}</button>)}
+          </nav>
+          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+            <span role="status" className="hidden items-center gap-1.5 rounded-full border border-black/[.07] px-2.5 py-1.5 text-[10px] text-zinc-500 md:flex dark:border-white/[.08]"><span className={`size-1.5 rounded-full ${connected ? "bg-emerald-500" : telemetryError || selectedDevice ? "bg-red-500" : "bg-amber-500 motion-safe:animate-pulse"}`} />{connected ? "Sistema activo" : "Sin se?al"}</span>
+            <button type="button" onClick={onAccountClick} title={userEmail || "Cuenta"} aria-label="Abrir cuenta" className="grid size-8 place-items-center rounded-full border border-black/[.08] bg-white text-[10px] font-semibold text-zinc-600 dark:border-white/[.1] dark:bg-white/[.05] dark:text-zinc-300">{userEmail?.slice(0, 1).toUpperCase() || "S"}</button>
+            {view !== "keys" ? <button type="button" onClick={() => void handleDiagnose()} disabled={!canDiagnose} className="primary-button px-2.5 text-[10px] sm:px-3 sm:text-xs" title={isChatBusy ? "Espera o det?n la respuesta antes de iniciar otro diagn?stico" : undefined}>{isDiagnosing ? <Spinner /> : <span aria-hidden>+</span>}<span className="hidden sm:inline">{isDiagnosing ? "Analizando..." : report ? "Nuevo diagn?stico" : "Diagnosticar"}</span></button> : null}
           </div>
         </div>
       </header>
 
-      <nav aria-label="Vista del espacio de diagnóstico" className="grid shrink-0 grid-cols-2 gap-1 border-b border-black/[.06] bg-white p-2 dark:border-white/[.08] dark:bg-[#101311] lg:hidden">
-        {([['system', 'Sistema'], ['assistant', 'Asistente']] as const).map(([key, label]) => <button key={key} type="button" onClick={() => setView(key)} aria-pressed={view === key} className={`flex min-h-9 items-center justify-center gap-2 rounded-lg text-xs font-medium transition-colors ${view === key ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400' : 'text-zinc-500'}`}>{label}{key === 'assistant' && (isChatBusy || isDiagnosing) ? <Spinner className="size-3" /> : null}</button>)}
-      </nav>
+      {view !== "keys" ? <section aria-label="Resumen de equipos" className="mx-auto grid w-full max-w-[1680px] shrink-0 grid-cols-3 gap-2 px-3 pb-1 pt-3 sm:gap-3 sm:px-5 sm:pt-4 lg:px-6">
+        <div className="rounded-xl border border-black/[.06] bg-white px-3 py-2.5 dark:border-white/[.08] dark:bg-[#101311] sm:px-4"><p className="text-[9px] font-medium text-zinc-400 sm:text-[10px]">Equipos registrados</p><p className="mt-1 text-lg font-semibold tracking-tight sm:text-xl">{devices.length}<span className="ml-1 text-[10px] font-normal text-zinc-400">PCs</span></p></div>
+        <div className="rounded-xl border border-black/[.06] bg-white px-3 py-2.5 dark:border-white/[.08] dark:bg-[#101311] sm:px-4"><p className="text-[9px] font-medium text-zinc-400 sm:text-[10px]">En linea</p><p className="mt-1 flex items-center gap-2 text-lg font-semibold tracking-tight sm:text-xl"><span className="size-2 rounded-full bg-emerald-500" />{onlineDevices}<span className="text-[10px] font-normal text-zinc-400">activos</span></p></div>
+        <div className="rounded-xl border border-black/[.06] bg-white px-3 py-2.5 dark:border-white/[.08] dark:bg-[#101311] sm:px-4"><p className="text-[9px] font-medium text-zinc-400 sm:text-[10px]">Ultima captura</p><p className="mt-1 truncate text-xs font-semibold tracking-tight sm:text-sm">{updatedAt ? updatedAt.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" }) : "Esperando senal"}</p></div>
+      </section> : null}
 
-      <main className="mx-auto grid min-h-0 w-full max-w-[1680px] flex-1 gap-5 p-3 sm:p-5 lg:grid-cols-[minmax(350px,.9fr)_minmax(0,1.1fr)] lg:gap-6 lg:p-6">
-        <section aria-label="Telemetría y reporte" className={`${view === 'system' ? 'flex' : 'hidden'} min-h-0 min-w-0 flex-col lg:flex`}>
+      {view === "keys" ? <main className="min-h-0 flex-1 overflow-y-auto px-4 py-7 sm:px-7 lg:px-10">
+        <section aria-labelledby="keys-title" className="mx-auto max-w-4xl">
+          <div className="mb-6"><p className="text-[10px] font-semibold uppercase tracking-[.16em] text-emerald-700 dark:text-emerald-400">Desarrolladores</p><h1 id="keys-title" className="mt-2 text-2xl font-semibold tracking-tight">API keys</h1><p className="mt-2 max-w-2xl text-sm leading-relaxed text-zinc-500">Conecta tus equipos a esta cuenta. La clave activa permanece guardada en PostgreSQL y no caduca automaticamente.</p></div>
+          {apiKeyError ? <p role="alert" className="mb-4 rounded-lg border border-red-500/20 bg-red-500/[.05] p-3 text-xs text-red-600">{apiKeyError}</p> : null}
+          {apiKeyBusy && !apiKeyStatus ? <div role="status" className="rounded-2xl border border-black/[.08] bg-white p-6 text-sm text-zinc-500 dark:border-white/[.08] dark:bg-[#101311]">Consultando la clave activa...</div> : apiKeyStatus ? <div className="overflow-hidden rounded-2xl border border-black/[.08] bg-white shadow-sm dark:border-white/[.08] dark:bg-[#101311]">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black/[.06] px-5 py-4 dark:border-white/[.08] sm:px-6"><div><h2 className="text-sm font-semibold">Clave de cuenta</h2><p className="mt-1 text-[11px] text-zinc-500">Una clave activa vinculada a tu cuenta</p></div><span className="inline-flex items-center gap-2 rounded-full bg-emerald-500/[.09] px-3 py-1.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300"><span className="size-1.5 rounded-full bg-emerald-500" />Activa</span></div>
+            <div className="space-y-5 p-5 sm:p-6"><div className="grid gap-4 sm:grid-cols-2"><div className="rounded-xl border border-black/[.06] p-4 dark:border-white/[.08]"><p className="text-[10px] font-medium text-zinc-400">Creada</p><p className="mt-1 text-sm font-medium">{new Date(apiKeyStatus.created_at).toLocaleDateString("es-ES", { year: "numeric", month: "long", day: "numeric" })}</p></div><div className="rounded-xl border border-black/[.06] p-4 dark:border-white/[.08]"><p className="text-[10px] font-medium text-zinc-400">Estado</p><p className="mt-1 text-sm font-medium">Persistente / sin caducidad</p></div></div>
+              <div className="rounded-xl bg-zinc-50 p-4 dark:bg-white/[.035]"><p className="text-xs font-semibold">No hace falta regenerarla</p><p className="mt-1 text-xs leading-relaxed text-zinc-500">La base de datos conserva la clave cifrada para que puedas volver a copiarla al conectar otra PC. El CLI tambien la guarda localmente para los siguientes inicios. No hace falta generar otra.</p></div>
+              {createdApiKey ? <div className="rounded-xl border border-amber-500/30 bg-amber-500/[.06] p-4"><p className="text-xs font-semibold text-amber-800 dark:text-amber-300">Esta es tu clave activa. Puedes volver a copiar la misma desde aqui cuando conectes otra PC.</p><code className="mt-3 block break-all rounded-lg bg-black/[.05] p-3 text-xs dark:bg-white/[.06]">{createdApiKey}</code><p className="mt-3 text-xs text-zinc-500">Inicia el CLI con: <code className="text-zinc-700 dark:text-zinc-300">specter.exe --key {createdApiKey}</code></p><button type="button" onClick={() => void navigator.clipboard.writeText(createdApiKey)} className="secondary-button mt-3">Copiar clave</button></div> : <p className="text-xs leading-relaxed text-zinc-500">Esta clave viene de un formato anterior y no se puede mostrar. Reemplazala para poder copiarla desde el panel.</p>}
+              {confirmRevoke ? <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500/20 bg-red-500/[.04] p-4"><p className="text-xs text-red-700 dark:text-red-300">Revocar desconectara los CLI que usan esta clave.</p><div className="flex gap-2"><button type="button" onClick={() => setConfirmRevoke(false)} className="secondary-button">Cancelar</button><button type="button" onClick={() => void deleteApiKey()} disabled={apiKeyBusy} className="rounded-lg bg-red-600 px-3 py-2 text-xs font-medium text-white disabled:opacity-50">{apiKeyBusy ? "Revocando..." : "Confirmar revocacion"}</button></div></div> : <button type="button" onClick={() => setConfirmRevoke(true)} className="text-xs font-medium text-red-600 underline underline-offset-4">Revocar clave</button>}
+            </div>
+          </div> : <div className="rounded-2xl border border-black/[.08] bg-white p-6 shadow-sm dark:border-white/[.08] dark:bg-[#101311] sm:p-8"><div className="grid size-11 place-items-center rounded-xl bg-emerald-500/[.1] text-sm font-semibold text-emerald-700 dark:text-emerald-300">API</div><h2 className="mt-4 text-lg font-semibold">Crea tu clave de cuenta</h2><p className="mt-2 max-w-xl text-sm leading-relaxed text-zinc-500">Se crea una sola vez, queda activa sin fecha de caducidad y se conserva en la base de datos. No necesitas crearla de nuevo al cerrar sesion o reiniciar el CLI.</p><button type="button" onClick={() => void createApiKey()} disabled={apiKeyBusy} className="primary-button mt-5">{apiKeyBusy ? "Creando clave..." : "Crear API key"}</button></div>}
+        </section>
+      </main> : <main className="mx-auto grid min-h-0 w-full max-w-[1680px] flex-1 gap-5 p-3 sm:p-5 lg:grid-cols-[minmax(350px,.9fr)_minmax(0,1.1fr)] lg:gap-6 lg:p-6">
+        <section aria-label="Telemetría y reporte" className={`${view === 'system' || view === 'devices' ? 'flex' : 'hidden'} min-h-0 min-w-0 flex-col lg:flex`}>
           <div className="mb-4 flex shrink-0 items-center justify-between gap-3 px-1">
             <div><p className="text-[10px] font-semibold uppercase tracking-[.15em] text-zinc-400">Tus equipos, en contexto</p><h1 className="mt-1 text-lg font-semibold tracking-tight">Estado del sistema</h1></div>
             <button type="button" aria-label="Actualizar telemetría" onClick={handleRefresh} disabled={isRefreshing} className="secondary-button">{isRefreshing ? <Spinner className="size-3.5" /> : <span aria-hidden>↻</span>}Actualizar</button>
@@ -124,7 +191,7 @@ export function Dashboard() {
         <div className={`${view === 'assistant' ? 'flex' : 'hidden'} min-h-0 min-w-0 flex-col lg:flex`}>
           <DiagnosticChat key={report?.diagnostic_id ?? 'initial'} session={report} isDiagnosing={isDiagnosing} diagnosticError={reportError} canDiagnose={canDiagnose} onRun={() => void handleDiagnose()} onBusyChange={setIsChatBusy} />
         </div>
-      </main>
+      </main>}
     </div>
   );
 }
